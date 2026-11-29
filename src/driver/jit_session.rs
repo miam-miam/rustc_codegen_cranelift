@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
+use rustc_attr_ir::Linkage;
 use rustc_codegen_ssa::CrateInfo;
 use rustc_codegen_ssa::base::{allocator_kind_for_codegen, allocator_shim_contents};
 use rustc_codegen_ssa::traits::CodegenBackend;
 use rustc_data_structures::fx::{FxHashSet, FxIndexMap};
 use rustc_hir::def::DefKind;
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
-use rustc_middle::mono::{MonoItem, MonoItemData};
+use rustc_middle::mono::{CollectionMode, MonoItem, MonoItemData, Visibility};
 use rustc_session::config::DebugInfo;
 use rustc_span::ErrorGuaranteed;
 
@@ -119,10 +120,21 @@ impl JitSession {
         policy: &mut dyn BuildPolicy,
     ) -> Result<Batch, BuildError> {
         let cgus = tcx.collect_and_partition_mono_items(()).codegen_units;
-        let mono_items = cgus
+        let mut mono_items = cgus
             .iter()
             .flat_map(|cgu| cgu.items_in_deterministic_order(tcx))
             .collect::<FxIndexMap<_, _>>();
+        if let Some(hooks) = &mut self.debug {
+            let fns = mono_items
+                .keys()
+                .filter_map(|item| match *item {
+                    MonoItem::Fn(instance) => Some(instance),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let extra = hooks.extra_fns(tcx, &fns);
+            add_fns(tcx, &mut mono_items, extra);
+        }
         let items = mono_items.keys().copied().collect::<Vec<_>>();
         let actions = tcx
             .sess
@@ -297,6 +309,13 @@ impl JitSession {
         self.modules.push(jit);
     }
 
+    /// What code compiled now would link `name` to: the latest committed definition, or else the
+    /// program's dylibs.
+    pub fn symbol(&self, name: &str) -> Option<*const u8> {
+        let committed = self.registry.lock().unwrap().get(name).map(|&addr| addr as *const u8);
+        committed.or_else(|| (self.dylibs)(name))
+    }
+
     /// The C `main` wrapper defined by the first build.
     pub fn entry(&self) -> Option<extern "C" fn(c_int, *const *const c_char) -> c_int> {
         let addr = *self.registry.lock().unwrap().get("main")?;
@@ -350,6 +369,52 @@ fn preload_dylibs_deep_bound(crate_info: &CrateInfo) {
             std::mem::forget(library.unwrap());
         }
     }
+}
+
+/// Adds `roots` to the build's items, with every function they reach that it lacks and no dylib
+/// exports.
+fn add_fns<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    items: &mut FxIndexMap<MonoItem<'tcx>, MonoItemData>,
+    roots: Vec<Instance<'tcx>>,
+) {
+    let mut stack = roots;
+    while let Some(instance) = stack.pop() {
+        let item = MonoItem::Fn(instance);
+        if items.contains_key(&item) || !codegen_locally(tcx, instance) {
+            continue;
+        }
+        let data = MonoItemData {
+            inlined: false,
+            linkage: Linkage::External,
+            visibility: Visibility::Hidden,
+            size_estimate: 0,
+        };
+        items.insert(item, data);
+
+        // An `Err` has already been reported, so the build fails anyway.
+        if let Ok((used, _)) = tcx.items_of_instance((instance, CollectionMode::UsedItems)) {
+            stack.extend(used.iter().filter_map(|item| match item.node {
+                MonoItem::Fn(callee) => Some(callee),
+                // Local statics are always collected; others live in their dylib.
+                MonoItem::Static(_) | MonoItem::GlobalAsm(_) => None,
+            }));
+        }
+    }
+}
+
+/// `rustc_monomorphize`'s private `should_codegen_locally`: whether `instance` must be compiled
+/// here rather than linked to.
+fn codegen_locally<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> bool {
+    let Some(def_id) = instance.def.def_id_if_not_guaranteed_local_codegen() else {
+        return true;
+    };
+    if tcx.is_foreign_item(def_id) {
+        return false;
+    }
+    def_id.is_local()
+        || !(tcx.is_reachable_non_generic(def_id)
+            || instance.upstream_monomorphization(tcx).is_some())
 }
 
 fn unit_fn_path(tcx: TyCtxt<'_>, instance: Instance<'_>) -> Option<String> {

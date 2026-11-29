@@ -22,8 +22,19 @@ pub struct StateLayout {
     pub offsets: FxHashMap<Local, u32>,
 }
 
-/// Called one function at a time: `instrument`, then `site` per location.
+/// `extra_fns` is called once per build. For each function compiled, `instrument` is called
+/// and then `site` per location.
 pub trait DebugHooks {
+    /// Functions to compile into this build that the program itself may never call, for the
+    /// debugger to call by symbol. `fns` is every function the build already contains.
+    fn extra_fns<'tcx>(
+        &mut self,
+        _tcx: TyCtxt<'tcx>,
+        _fns: &[Instance<'tcx>],
+    ) -> Vec<Instance<'tcx>> {
+        Vec::new()
+    }
+
     /// `None` leaves the function uninstrumented.
     fn instrument<'tcx>(
         &mut self,
