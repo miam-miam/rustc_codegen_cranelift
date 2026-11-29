@@ -185,6 +185,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
                     Function::new(),
                     &mut module.module,
                     None,
+                    None,
                     instance,
                 );
                 module.codegened_functions.push(codegened_function);

@@ -18,6 +18,7 @@ use rustc_session::config::OutputFilenames;
 use rustc_span::Symbol;
 
 use crate::constant::{ConstantCx, ThreadLocalKey};
+use crate::debug_hooks::{DebugHooks, Instrumented};
 use crate::debuginfo::{FunctionDebugContext, TypeDebugContext};
 use crate::prelude::*;
 use crate::pretty_clif::{CommentWriter, format_clif_ir_header};
@@ -40,6 +41,7 @@ pub(crate) fn codegen_fn<'tcx>(
     cached_func: Function,
     module: &mut dyn Module,
     thread_local_key: Option<ThreadLocalKey<'_>>,
+    debug_hooks: Option<&mut (dyn DebugHooks + 'static)>,
     instance: Instance<'tcx>,
 ) -> CodegenedFunction {
     debug_assert!(!instance.args.has_infer());
@@ -94,6 +96,17 @@ pub(crate) fn codegen_fn<'tcx>(
 
     let exception_slot = bcx.declare_var(pointer_type);
 
+    let debug = debug_hooks.and_then(|hooks| {
+        let layout = hooks.instrument(tcx, instance)?;
+        let state = bcx.create_sized_stack_slot(StackSlotData {
+            kind: StackSlotKind::ExplicitSlot,
+            size: layout.size,
+            align_shift: layout.align.ilog2().try_into().unwrap(),
+            key: None,
+        });
+        Some(Instrumented { hooks, state, offsets: layout.offsets })
+    });
+
     let mut fx = FunctionCx {
         module,
         debug_context,
@@ -103,6 +116,7 @@ pub(crate) fn codegen_fn<'tcx>(
         constants_cx: ConstantCx::new(),
         // Shortens the callback's lifetime.
         thread_local_key: thread_local_key.map(|key| key as ThreadLocalKey<'_>),
+        debug,
         func_debug_cx,
 
         cgu_name,
@@ -324,8 +338,11 @@ fn codegen_fn_body(fx: &mut FunctionCx<'_, '_, '_>, start_block: Block) {
         }
 
         fx.bcx.ins().nop();
-        for stmt in &bb_data.statements {
+        let mut block = block;
+        for (statement_index, stmt) in bb_data.statements.iter().enumerate() {
             fx.set_debug_loc(stmt.source_info);
+            block =
+                crate::debug_hooks::emit_site(fx, block, Location { block: bb, statement_index });
             codegen_stmt(fx, block, stmt);
         }
 
@@ -340,6 +357,8 @@ fn codegen_fn_body(fx: &mut FunctionCx<'_, '_, '_>, start_block: Block) {
 
         let source_info = bb_data.terminator().source_info;
         fx.set_debug_loc(source_info);
+        let statement_index = bb_data.statements.len();
+        block = crate::debug_hooks::emit_site(fx, block, Location { block: bb, statement_index });
 
         let _print_guard =
             crate::PrintOnPanic(|| format!("terminator {:?}", bb_data.terminator().kind));
