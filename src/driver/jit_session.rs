@@ -20,6 +20,7 @@ use rustc_span::ErrorGuaranteed;
 use super::jit::SymbolLookup;
 use super::jit_tls::{self, NewThreadLocal};
 use crate::constant::THREAD_LOCAL_ACCESSOR;
+use crate::debug_hooks::DebugHooks;
 use crate::prelude::*;
 use crate::unwind_module::UnwindModule;
 
@@ -86,10 +87,11 @@ pub struct JitSession {
     unit_fns: FxHashMap<String, String>,
     /// Keys given to thread-locals by committed builds, by symbol.
     thread_local_keys: FxHashMap<String, usize>,
+    debug: Option<Box<dyn DebugHooks + Send>>,
 }
 
 impl JitSession {
-    pub fn new(tcx: TyCtxt<'_>) -> Self {
+    pub fn new(tcx: TyCtxt<'_>, debug: Option<Box<dyn DebugHooks + Send>>) -> Self {
         let target_cpu = crate::CraneliftCodegenBackend { config: None }.target_cpu(tcx.sess);
         let crate_info = CrateInfo::new(tcx, target_cpu);
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -104,6 +106,7 @@ impl JitSession {
             builds: 0,
             unit_fns: FxHashMap::default(),
             thread_local_keys: FxHashMap::default(),
+            debug,
         }
     }
 
@@ -187,6 +190,7 @@ impl JitSession {
             Some(&key) => key,
             None => committed.len() + new_keys.insert_full(symbol.to_owned(), def_id).0,
         };
+        let debug = &mut self.debug;
         tcx.sess.time("codegen mono items", || {
             for &(item, _) in &to_define {
                 match item {
@@ -198,6 +202,7 @@ impl JitSession {
                         &mut cached_context,
                         &mut module,
                         Some(&mut thread_local_key),
+                        debug.as_deref_mut().map(|hooks| hooks as &mut dyn DebugHooks),
                         instance,
                     ),
                     MonoItem::Static(def_id) if thread_local_images.contains(&def_id) => {

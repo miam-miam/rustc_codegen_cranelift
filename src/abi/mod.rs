@@ -228,6 +228,11 @@ impl<'tcx> FunctionCx<'_, '_, 'tcx> {
     }
 }
 
+/// Where an instrumented function's debugger placed `local` in its state slot.
+fn state_offset(fx: &FunctionCx<'_, '_, '_>, local: Local) -> Option<u32> {
+    fx.debug.as_ref()?.offsets.get(&local).copied()
+}
+
 /// Make a [`CPlace`] capable of holding value of the specified type.
 fn make_local_place<'tcx>(
     fx: &mut FunctionCx<'_, '_, 'tcx>,
@@ -241,7 +246,10 @@ fn make_local_place<'tcx>(
             "unsized locals are not yet supported",
         );
     }
-    let place = if is_ssa {
+    let place = if let Some(offset) = state_offset(fx, local) {
+        let state = fx.debug.as_ref().unwrap().state;
+        CPlace::for_ptr(Pointer::stack_slot(state).offset_i64(fx, offset.into()), layout)
+    } else if is_ssa {
         if let BackendRepr::ScalarPair { .. } = layout.backend_repr {
             CPlace::new_var_pair(fx, local, layout)
         } else {
@@ -344,9 +352,11 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
     for (local, arg_kind, ty) in func_params {
         // While this is normally an optimization to prevent an unnecessary copy when an argument is
         // not mutated by the current function, this is necessary to support unsized arguments.
+        // Arguments in an instrumented function's state slot are copied there.
         if let ArgKind::Normal(Some(ArgValue { value: val, is_underaligned_pointee: false })) =
             arg_kind
             && let Some((addr, meta)) = val.try_to_ptr()
+            && (meta.is_some() || state_offset(fx, local).is_none())
         {
             // Ownership of the value at the backing storage for an argument is passed to the
             // callee per the ABI, so it is fine to borrow the backing storage of this argument

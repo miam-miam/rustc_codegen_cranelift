@@ -31,5 +31,11 @@ pub(crate) fn analyze(fx: &FunctionCx<'_, '_, '_>) -> IndexVec<Local, SsaKind> {
         }
     }
 
+    if let Some(debug) = &fx.debug {
+        for &local in debug.offsets.keys() {
+            flag_map[local] = SsaKind::NotSsa;
+        }
+    }
+
     flag_map
 }
