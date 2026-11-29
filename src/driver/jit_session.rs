@@ -403,8 +403,8 @@ fn add_fns<'tcx>(
     }
 }
 
-/// `rustc_monomorphize`'s private `should_codegen_locally`: whether `instance` must be compiled
-/// here rather than linked to.
+/// `rustc_monomorphize`'s private `should_codegen_locally`: whether `instance` must and can be
+/// compiled here rather than linked to.
 fn codegen_locally<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> bool {
     let Some(def_id) = instance.def.def_id_if_not_guaranteed_local_codegen() else {
         return true;
@@ -412,9 +412,16 @@ fn codegen_locally<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> bool {
     if tcx.is_foreign_item(def_id) {
         return false;
     }
-    def_id.is_local()
-        || !(tcx.is_reachable_non_generic(def_id)
-            || instance.upstream_monomorphization(tcx).is_some())
+    if def_id.is_local() {
+        return true;
+    }
+    if tcx.is_reachable_non_generic(def_id) || instance.upstream_monomorphization(tcx).is_some() {
+        return false;
+    }
+    // Crates only ship MIR for generic and inline items, so another crate's private non-generic
+    // function can't be compiled here. rustc stops with a fatal error; an extra function is left
+    // out instead.
+    tcx.is_mir_available(def_id) || matches!(tcx.def_kind(def_id), DefKind::Ctor(..))
 }
 
 fn unit_fn_path(tcx: TyCtxt<'_>, instance: Instance<'_>) -> Option<String> {
