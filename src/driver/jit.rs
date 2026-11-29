@@ -18,6 +18,7 @@ use rustc_span::sym;
 
 use super::jit_tls;
 use crate::constant::{THREAD_LOCAL_ACCESSOR, ThreadLocalKey};
+use crate::debug_hooks::DebugHooks;
 use crate::debuginfo::TypeDebugContext;
 use crate::prelude::*;
 use crate::unwind_module::UnwindModule;
@@ -93,6 +94,7 @@ pub(crate) fn run_jit(tcx: TyCtxt<'_>, target_cpu: String, jit_args: Vec<String>
                         Some(&mut |symbol, def_id| {
                             thread_local_keys.insert_full(symbol.to_owned(), def_id).0
                         }),
+                        None,
                         inst,
                     );
                 }
@@ -175,6 +177,7 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
     cached_context: &mut Context,
     module: &mut dyn Module,
     thread_local_key: Option<ThreadLocalKey<'_>>,
+    debug_hooks: Option<&mut (dyn DebugHooks + 'static)>,
     instance: Instance<'tcx>,
 ) {
     if tcx.codegen_instance_attrs(instance.def).flags.contains(CodegenFnAttrFlags::NAKED) {
@@ -199,6 +202,7 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
             cached_func,
             module,
             thread_local_key,
+            debug_hooks,
             instance,
         );
 

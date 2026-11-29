@@ -12,6 +12,7 @@ use rustc_target::callconv::FnAbi;
 use rustc_target::spec::{Arch, HasTargetSpec, Target};
 
 use crate::constant::{ConstantCx, ThreadLocalKey};
+use crate::debug_hooks::Instrumented;
 use crate::debuginfo::FunctionDebugContext;
 use crate::prelude::*;
 
@@ -280,6 +281,8 @@ pub(crate) struct FunctionCx<'m, 'clif, 'tcx: 'm> {
     pub(crate) constants_cx: ConstantCx,
     /// Set by a JIT: thread-local accesses become calls to its runtime.
     pub(crate) thread_local_key: Option<ThreadLocalKey<'m>>,
+    /// Set for functions a JIT's debugger instruments.
+    pub(crate) debug: Option<Instrumented<'m>>,
     pub(crate) func_debug_cx: Option<FunctionDebugContext>,
 
     pub(crate) cgu_name: Symbol,

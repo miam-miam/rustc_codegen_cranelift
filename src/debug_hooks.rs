@@ -1,0 +1,76 @@
+//! Debug instrumentation driven by a JIT's debugger: sites that call into its runtime when their
+//! flag byte is set, and user variables kept in one stack slot laid out by the debugger.
+
+use cranelift_codegen::ir::{AbiParam, Signature};
+
+use crate::prelude::*;
+
+/// A site's id, the flag byte that arms it, and what it calls when the flag is set. The flag must
+/// stay valid for as long as the code does.
+pub struct SiteCode {
+    pub id: u32,
+    pub flag: *const u8,
+    /// Called with the site's id and the address of the function's state slot.
+    pub entry: extern "C" fn(u32, usize),
+}
+
+/// Where an instrumented function keeps its variables: each listed local lives in the state slot
+/// at its offset. `size` must be a multiple of `align`, which is at most 16.
+pub struct StateLayout {
+    pub size: u32,
+    pub align: u32,
+    pub offsets: FxHashMap<Local, u32>,
+}
+
+/// Called one function at a time: `instrument`, then `site` per location.
+pub trait DebugHooks {
+    /// `None` leaves the function uninstrumented.
+    fn instrument<'tcx>(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        instance: Instance<'tcx>,
+    ) -> Option<StateLayout>;
+
+    /// Asked for each statement, and for the terminator (`statement_index == len`).
+    fn site<'tcx>(
+        &mut self,
+        tcx: TyCtxt<'tcx>,
+        instance: Instance<'tcx>,
+        loc: Location,
+    ) -> Option<SiteCode>;
+}
+
+pub(crate) struct Instrumented<'a> {
+    pub(crate) hooks: &'a mut (dyn DebugHooks + 'static),
+    pub(crate) state: StackSlot,
+    pub(crate) offsets: FxHashMap<Local, u32>,
+}
+
+/// Emits a site at `loc` if the hooks want one, returning the block that code continues in.
+pub(crate) fn emit_site(fx: &mut FunctionCx<'_, '_, '_>, block: Block, loc: Location) -> Block {
+    let Some(debug) = &mut fx.debug else { return block };
+    let Some(site) = debug.hooks.site(fx.tcx, fx.instance, loc) else { return block };
+    let state = debug.state;
+
+    let flag_addr = fx.bcx.ins().iconst(fx.pointer_type, site.flag as i64);
+    let flag = fx.bcx.ins().load(types::I8, MemFlagsData::trusted(), flag_addr, 0);
+    let cold = fx.bcx.create_block();
+    let cont = fx.bcx.create_block();
+    fx.bcx.set_cold_block(cold);
+    fx.bcx.ins().brif(flag, cold, &[], cont, &[]);
+
+    fx.bcx.switch_to_block(cold);
+    let mut sig = Signature::new(fx.target_config.default_call_conv);
+    sig.params = vec![AbiParam::new(types::I32), AbiParam::new(fx.pointer_type)];
+    let sig = fx.bcx.import_signature(sig);
+    let id = fx.bcx.ins().iconst(types::I32, i64::from(site.id));
+    let state = fx.bcx.ins().stack_addr(fx.pointer_type, state, 0);
+    let entry = fx.bcx.ins().iconst(fx.pointer_type, site.entry as usize as i64);
+    fx.bcx.ins().call_indirect(sig, entry, &[id, state]);
+    fx.bcx.ins().jump(cont, &[]);
+
+    // Clif comments attach to the block's last instruction, so it must have one.
+    fx.bcx.switch_to_block(cont);
+    fx.bcx.ins().nop();
+    cont
+}
