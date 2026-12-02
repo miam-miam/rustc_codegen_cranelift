@@ -177,7 +177,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
                     );
                     continue;
                 }
-                let codegened_function = crate::base::codegen_fn(
+                let (codegened_function, _) = crate::base::codegen_fn(
                     tcx,
                     cgu.name(),
                     module.debug_context.as_mut(),
@@ -191,7 +191,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
                 module.codegened_functions.push(codegened_function);
             }
             MonoItem::Static(def_id) => {
-                let data_id = crate::constant::codegen_static(tcx, &mut module.module, def_id);
+                let (data_id, _) = crate::constant::codegen_static(tcx, &mut module.module, def_id);
                 if let Some(debug_context) = module.debug_context.as_mut() {
                     debug_context.define_static(tcx, &mut type_dbg, def_id, data_id);
                 }

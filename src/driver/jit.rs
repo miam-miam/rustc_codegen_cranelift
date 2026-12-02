@@ -17,7 +17,7 @@ use rustc_session::config::{DebugInfo, OutputFilenames};
 use rustc_span::sym;
 
 use super::jit_tls;
-use crate::constant::{THREAD_LOCAL_ACCESSOR, ThreadLocalKey};
+use crate::constant::{THREAD_LOCAL_ACCESSOR, ThreadLocalKey, Vtables};
 use crate::debug_hooks::DebugHooks;
 use crate::debuginfo::TypeDebugContext;
 use crate::prelude::*;
@@ -179,7 +179,7 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
     thread_local_key: Option<ThreadLocalKey<'_>>,
     debug_hooks: Option<&mut (dyn DebugHooks + 'static)>,
     instance: Instance<'tcx>,
-) {
+) -> Vtables<'tcx> {
     if tcx.codegen_instance_attrs(instance.def).flags.contains(CodegenFnAttrFlags::NAKED) {
         tcx.dcx()
             .span_fatal(tcx.def_span(instance.def_id()), "Naked asm is not supported in JIT mode");
@@ -194,7 +194,7 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
             crate::PrintOnPanic(|| format!("{:?} {}", instance, tcx.symbol_name(instance).name));
 
         let cached_func = std::mem::replace(&mut cached_context.func, Function::new());
-        let codegened_func = crate::base::codegen_fn(
+        let (codegened_func, vtables) = crate::base::codegen_fn(
             tcx,
             sym::dummy_cgu_name,
             debug_context.as_deref_mut(),
@@ -221,7 +221,8 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
         if !global_asm.is_empty() {
             tcx.dcx().fatal("Inline asm is not supported in JIT mode");
         }
-    });
+        vtables
+    })
 }
 
 pub(super) type SymbolLookup = Box<dyn Fn(&str) -> Option<*const u8> + Send + Sync>;
