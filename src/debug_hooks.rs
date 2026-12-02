@@ -23,7 +23,7 @@ pub struct StateLayout {
 }
 
 /// `extra_fns` is called once per build. For each function compiled, `instrument` is called
-/// and then `site` per location.
+/// and then `site` per location. `vtable` follows once the build is finalised.
 pub trait DebugHooks {
     /// Functions to compile into this build that the program itself may never call, for the
     /// debugger to call by symbol. `fns` is every function the build already contains.
@@ -49,6 +49,10 @@ pub trait DebugHooks {
         instance: Instance<'tcx>,
         loc: Location,
     ) -> Option<SiteCode>;
+
+    /// Called once the build is finalised, for each vtable it defines: values whose vtable is at
+    /// `addr` have type `ty`.
+    fn vtable<'tcx>(&mut self, _: TyCtxt<'tcx>, _: Ty<'tcx>, _: usize) {}
 }
 
 pub(crate) struct Instrumented<'a> {

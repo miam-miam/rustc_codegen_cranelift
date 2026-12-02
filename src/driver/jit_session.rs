@@ -203,10 +203,11 @@ impl JitSession {
             None => committed.len() + new_keys.insert_full(symbol.to_owned(), def_id).0,
         };
         let debug = &mut self.debug;
+        let mut vtables = Vec::new();
         tcx.sess.time("codegen mono items", || {
             for &(item, _) in &to_define {
                 match item {
-                    MonoItem::Fn(instance) => super::jit::codegen_and_compile_fn(
+                    MonoItem::Fn(instance) => vtables.extend(super::jit::codegen_and_compile_fn(
                         tcx,
                         output_filenames,
                         should_write_ir,
@@ -216,16 +217,20 @@ impl JitSession {
                         Some(&mut thread_local_key),
                         debug.as_deref_mut().map(|hooks| hooks as &mut dyn DebugHooks),
                         instance,
-                    ),
+                    )),
                     MonoItem::Static(def_id) if thread_local_images.contains(&def_id) => {
-                        crate::constant::codegen_thread_local_image(tcx, &mut module, def_id);
+                        vtables.extend(crate::constant::codegen_thread_local_image(
+                            tcx,
+                            &mut module,
+                            def_id,
+                        ));
                         // Keyed with its image, even if nothing reads it yet, so any thread-local
                         // keyed by a later build belongs to a dylib.
                         let symbol = tcx.symbol_name(Instance::mono(tcx, def_id)).name;
                         thread_local_key(symbol, def_id);
                     }
                     MonoItem::Static(def_id) => {
-                        crate::constant::codegen_static(tcx, &mut module, def_id);
+                        vtables.extend(crate::constant::codegen_static(tcx, &mut module, def_id).1);
                     }
                     MonoItem::GlobalAsm(_) => unreachable!(),
                 }
@@ -251,6 +256,11 @@ impl JitSession {
             return Err(BuildError::Failed(guar));
         }
         let jit = module.finalize_definitions();
+        if let Some(hooks) = &mut self.debug {
+            for (data_id, ty) in vtables {
+                hooks.vtable(tcx, ty, jit.get_finalized_data(data_id).0.addr());
+            }
+        }
         self.commit(jit, new_thread_locals, new_keys.into_keys());
         self.unit_fns.extend(new_unit_fns);
         self.builds = batch.generation;

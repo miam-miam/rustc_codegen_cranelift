@@ -17,7 +17,7 @@ use rustc_middle::ty::print::with_no_trimmed_paths;
 use rustc_session::config::OutputFilenames;
 use rustc_span::Symbol;
 
-use crate::constant::{ConstantCx, ThreadLocalKey};
+use crate::constant::{ConstantCx, ThreadLocalKey, Vtables};
 use crate::debug_hooks::{DebugHooks, Instrumented};
 use crate::debuginfo::{FunctionDebugContext, TypeDebugContext};
 use crate::prelude::*;
@@ -43,7 +43,7 @@ pub(crate) fn codegen_fn<'tcx>(
     thread_local_key: Option<ThreadLocalKey<'_>>,
     debug_hooks: Option<&mut (dyn DebugHooks + 'static)>,
     instance: Instance<'tcx>,
-) -> CodegenedFunction {
+) -> (CodegenedFunction, Vtables<'tcx>) {
     debug_assert!(!instance.args.has_infer());
 
     let symbol_name = tcx.symbol_name(instance).name.to_string();
@@ -146,7 +146,7 @@ pub(crate) fn codegen_fn<'tcx>(
     let func_debug_cx = fx.func_debug_cx;
     let inline_asm = fx.inline_asm;
 
-    fx.constants_cx.finalize(fx.tcx, &mut *fx.module);
+    let vtables = fx.constants_cx.finalize(fx.tcx, &mut *fx.module);
 
     if crate::pretty_clif::should_write_ir(tcx.sess) {
         crate::pretty_clif::write_clif_file(
@@ -162,7 +162,10 @@ pub(crate) fn codegen_fn<'tcx>(
     // Verify function
     verify_func(tcx, &clif_comments, &func);
 
-    CodegenedFunction { symbol_name, func_id, func, clif_comments, func_debug_cx, inline_asm }
+    (
+        CodegenedFunction { symbol_name, func_id, func, clif_comments, func_debug_cx, inline_asm },
+        vtables,
+    )
 }
 
 pub(crate) fn compile_fn(
