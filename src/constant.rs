@@ -10,14 +10,18 @@ use rustc_middle::mir::interpret::{
     AllocId, GlobalAlloc, PointerArithmetic, Scalar, read_target_uint,
 };
 use rustc_middle::ty::layout::HasTypingEnv as _;
-use rustc_middle::ty::{ExistentialTraitRef, ScalarInt};
+use rustc_middle::ty::{ExistentialTraitRef, ScalarInt, VtblEntry};
 
 use crate::prelude::*;
 
-pub(crate) struct ConstantCx {
+pub(crate) struct ConstantCx<'tcx> {
     todo: Vec<TodoItem>,
     anon_allocs: FxHashMap<AllocId, DataId>,
+    vtables: Vtables<'tcx>,
 }
+
+/// Each vtable defined, with the concrete type it is for.
+pub(crate) type Vtables<'tcx> = Vec<(DataId, Ty<'tcx>)>;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 enum TodoItem {
@@ -34,35 +38,45 @@ pub(crate) const THREAD_LOCAL_ACCESSOR: &str = "__cg_clif_jit_thread_local";
 /// Gives the key a thread-local's accesses pass to [`THREAD_LOCAL_ACCESSOR`], by symbol.
 pub(crate) type ThreadLocalKey<'a> = &'a mut dyn FnMut(&str, DefId) -> usize;
 
-impl ConstantCx {
+impl<'tcx> ConstantCx<'tcx> {
     pub(crate) fn new() -> Self {
-        ConstantCx { todo: vec![], anon_allocs: FxHashMap::default() }
+        ConstantCx { todo: vec![], anon_allocs: FxHashMap::default(), vtables: Vec::new() }
     }
 
-    pub(crate) fn finalize(mut self, tcx: TyCtxt<'_>, module: &mut dyn Module) {
+    pub(crate) fn finalize(mut self, tcx: TyCtxt<'tcx>, module: &mut dyn Module) -> Vtables<'tcx> {
         define_all_allocs(tcx, module, &mut self);
+        self.vtables
     }
 }
 
-pub(crate) fn codegen_static(tcx: TyCtxt<'_>, module: &mut dyn Module, def_id: DefId) -> DataId {
+pub(crate) fn codegen_static<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    module: &mut dyn Module,
+    def_id: DefId,
+) -> (DataId, Vtables<'tcx>) {
     let mut constants_cx = ConstantCx::new();
     constants_cx.todo.push(TodoItem::Static(def_id));
-    constants_cx.finalize(tcx, module);
+    let vtables = constants_cx.finalize(tcx, module);
 
-    data_id_for_static(
+    let data_id = data_id_for_static(
         tcx, module, def_id, false,
         // For a declaration the stated mutability doesn't matter.
         false,
-    )
+    );
+    (data_id, vtables)
 }
 
 /// Defines a thread-local's initial bytes as ordinary data under its own symbol, for a JIT that
 /// gives each thread a copy of them.
 #[cfg(feature = "jit")]
-pub(crate) fn codegen_thread_local_image(tcx: TyCtxt<'_>, module: &mut dyn Module, def_id: DefId) {
+pub(crate) fn codegen_thread_local_image<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    module: &mut dyn Module,
+    def_id: DefId,
+) -> Vtables<'tcx> {
     let mut constants_cx = ConstantCx::new();
     constants_cx.todo.push(TodoItem::ThreadLocalImage(def_id));
-    constants_cx.finalize(tcx, module);
+    constants_cx.finalize(tcx, module)
 }
 
 pub(crate) fn codegen_tls_ref<'tcx>(
@@ -267,7 +281,7 @@ fn pointer_for_allocation<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, alloc_id: All
 }
 
 pub(crate) fn data_id_for_alloc_id(
-    cx: &mut ConstantCx,
+    cx: &mut ConstantCx<'_>,
     module: &mut dyn Module,
     alloc_id: AllocId,
     mutability: rustc_hir::Mutability,
@@ -280,13 +294,30 @@ pub(crate) fn data_id_for_alloc_id(
 
 pub(crate) fn data_id_for_vtable<'tcx>(
     tcx: TyCtxt<'tcx>,
-    cx: &mut ConstantCx,
+    cx: &mut ConstantCx<'tcx>,
     module: &mut dyn Module,
     ty: Ty<'tcx>,
     trait_ref: Option<ExistentialTraitRef<'tcx>>,
 ) -> DataId {
     let alloc_id = tcx.vtable_allocation((ty, trait_ref));
-    data_id_for_alloc_id(cx, module, alloc_id, Mutability::Not)
+    if let Some(&data_id) = cx.anon_allocs.get(&alloc_id) {
+        return data_id;
+    }
+    let data_id = data_id_for_alloc_id(cx, module, alloc_id, Mutability::Not);
+    cx.vtables.push((data_id, ty));
+
+    // Supertrait vtables are only reached through this one's bytes, which `define_all_allocs`
+    // sees as plain memory.
+    if let Some(trait_ref) = trait_ref {
+        let trait_ref = tcx.erase_and_anonymize_regions(trait_ref.with_self_ty(tcx, ty));
+        for entry in tcx.vtable_entries(trait_ref) {
+            if let VtblEntry::TraitVPtr(supertrait) = *entry {
+                let supertrait = ExistentialTraitRef::erase_self_ty(tcx, supertrait);
+                data_id_for_vtable(tcx, cx, module, ty, Some(supertrait));
+            }
+        }
+    }
+    data_id
 }
 
 pub(crate) fn pointer_for_anonymous_str(fx: &mut FunctionCx<'_, '_, '_>, msg: &str) -> Value {
@@ -396,7 +427,7 @@ fn data_id_for_static(
     }
 }
 
-fn define_all_allocs(tcx: TyCtxt<'_>, module: &mut dyn Module, cx: &mut ConstantCx) {
+fn define_all_allocs<'tcx>(tcx: TyCtxt<'tcx>, module: &mut dyn Module, cx: &mut ConstantCx<'tcx>) {
     let mut done = FxHashSet::default();
     while let Some(todo_item) = cx.todo.pop() {
         if !done.insert(todo_item) {
