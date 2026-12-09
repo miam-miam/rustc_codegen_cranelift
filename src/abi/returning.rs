@@ -20,6 +20,7 @@ pub(super) fn codegen_return_param<'tcx>(
         PassMode::Indirect { attrs: _, address_space: _, mode: _ } => {
             let ret_param = block_params_iter.next().unwrap();
             assert_eq!(fx.bcx.func.dfg.value_type(ret_param), fx.pointer_type);
+            crate::debug_hooks::save_return_pointer(fx, ret_param);
             (CPlace::for_ptr(Pointer::new(ret_param), fx.fn_abi.ret.layout), smallvec![ret_param])
         }
         PassMode::IndirectUnsized { attrs: _, meta_attrs: _ } => {
