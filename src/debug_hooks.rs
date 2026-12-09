@@ -15,7 +15,8 @@ pub struct SiteCode {
 }
 
 /// Where an instrumented function keeps its variables: each listed local lives in the state slot
-/// at its offset. `size` must be a multiple of `align`, which is at most 16.
+/// at its offset. A return place passed indirectly stays in the caller's memory, and its offset
+/// holds its address instead. `size` must be a multiple of `align`, which is at most 16.
 pub struct StateLayout {
     pub size: u32,
     pub align: u32,
@@ -59,6 +60,32 @@ pub(crate) struct Instrumented<'a> {
     pub(crate) hooks: &'a mut (dyn DebugHooks + 'static),
     pub(crate) state: StackSlot,
     pub(crate) offsets: FxHashMap<Local, u32>,
+}
+
+/// Where an instrumented function's debugger placed `local` in its state slot.
+pub(crate) fn state_offset(fx: &FunctionCx<'_, '_, '_>, local: Local) -> Option<u32> {
+    fx.debug.as_ref()?.offsets.get(&local).copied()
+}
+
+pub(crate) fn state_place<'tcx>(
+    fx: &mut FunctionCx<'_, '_, 'tcx>,
+    local: Local,
+    layout: TyAndLayout<'tcx>,
+) -> Option<CPlace<'tcx>> {
+    let offset = state_offset(fx, local)?;
+    let state = fx.debug.as_ref()?.state;
+    Some(CPlace::for_ptr(Pointer::stack_slot(state).offset_i64(fx, offset.into()), layout))
+}
+
+/// Stores the address of a return place passed indirectly at the return place's offset.
+pub(crate) fn save_return_pointer(fx: &mut FunctionCx<'_, '_, '_>, ret_ptr: Value) {
+    let Some(offset) = state_offset(fx, RETURN_PLACE) else { return };
+    let state = fx.debug.as_ref().unwrap().state;
+    Pointer::stack_slot(state).offset_i64(fx, offset.into()).store(
+        fx,
+        ret_ptr,
+        MemFlagsData::trusted(),
+    );
 }
 
 /// Emits a site at `loc` if the hooks want one, returning the block that code continues in.
