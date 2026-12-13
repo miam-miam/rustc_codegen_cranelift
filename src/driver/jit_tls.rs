@@ -218,7 +218,6 @@ pub(super) extern "C" fn get(key: usize) -> *mut u8 {
 
 /// As `get`, but `None` where the calling thread hasn't reached the thread-local yet, instead of
 /// creating its copy.
-// `get`'s fast path, which every thread-local access in JIT code takes.
 #[inline]
 pub fn existing_copy(key: usize) -> Option<NonNull<u8>> {
     // SAFETY: `slot::current` is null or this thread's live table, and nothing else holds a
