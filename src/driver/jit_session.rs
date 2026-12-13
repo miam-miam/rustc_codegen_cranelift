@@ -326,6 +326,12 @@ impl JitSession {
         committed.or_else(|| (self.dylibs)(name))
     }
 
+    /// The key `jit_tls` keeps the thread-local defined under `symbol` by, once a build that
+    /// compiles it has committed.
+    pub fn thread_local_key(&self, symbol: &str) -> Option<usize> {
+        self.thread_local_keys.get(symbol).copied()
+    }
+
     /// The C `main` wrapper defined by the first build.
     pub fn entry(&self) -> Option<extern "C" fn(c_int, *const *const c_char) -> c_int> {
         let addr = *self.registry.lock().unwrap().get("main")?;
