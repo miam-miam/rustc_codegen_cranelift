@@ -213,14 +213,17 @@ mod slot {
 /// The calling thread's copy of the thread-local behind `key`. Its address is fixed for the
 /// thread's life.
 pub(super) extern "C" fn get(key: usize) -> *mut u8 {
+    existing_copy(key).map_or_else(|| first_access(key), NonNull::as_ptr)
+}
+
+/// As `get`, but `None` where the calling thread hasn't reached the thread-local yet, instead of
+/// creating its copy.
+#[inline]
+pub fn existing_copy(key: usize) -> Option<NonNull<u8>> {
     // SAFETY: `slot::current` is null or this thread's live table, and nothing else holds a
     // reference to it during the call.
-    if let Some(table) = unsafe { slot::current().as_ref() }
-        && let Some(&Some(copy)) = table.copies.get(key)
-    {
-        return copy.as_ptr();
-    }
-    first_access(key)
+    let table = unsafe { slot::current().as_ref() }?;
+    table.copies.get(key).copied().flatten()
 }
 
 #[cold]
