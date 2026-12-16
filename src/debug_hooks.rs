@@ -2,7 +2,6 @@
 //! flag byte is set, and user variables kept in one stack slot laid out by the debugger.
 
 use cranelift_codegen::ir::{AbiParam, DebugTag, Inst, Signature};
-use cranelift_codegen::{CompiledCode, MachDebugTagPos};
 
 use crate::prelude::*;
 
@@ -85,7 +84,13 @@ pub(crate) fn tag_call(fx: &mut FunctionCx<'_, '_, '_>, call: Inst) {
 
 /// Reads back what `tag_call` tagged. Cranelift copies a call's tags to the instructions that load
 /// its callee's address too; only the call's own are `PostCall`, at its return address.
-pub(crate) fn compiled_frame(code: &CompiledCode, state: StackSlot) -> CompiledFrame {
+#[cfg(feature = "jit")]
+pub(crate) fn compiled_frame(
+    code: &cranelift_codegen::CompiledCode,
+    state: StackSlot,
+) -> CompiledFrame {
+    use cranelift_codegen::MachDebugTagPos;
+
     let calls = code
         .buffer
         .debug_tags()

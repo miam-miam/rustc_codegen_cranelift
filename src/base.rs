@@ -32,6 +32,7 @@ pub(crate) struct CodegenedFunction {
     func_debug_cx: Option<FunctionDebugContext>,
     inline_asm: String,
     /// The state slot, if the function is instrumented.
+    #[cfg(feature = "jit")]
     pub(crate) debug_state: Option<StackSlot>,
 }
 
@@ -147,6 +148,7 @@ pub(crate) fn codegen_fn<'tcx>(
     let clif_comments = fx.clif_comments;
     let func_debug_cx = fx.func_debug_cx;
     let inline_asm = fx.inline_asm;
+    #[cfg(feature = "jit")]
     let debug_state = fx.debug.as_ref().map(|debug| debug.state);
 
     let vtables = fx.constants_cx.finalize(fx.tcx, &mut *fx.module);
@@ -173,6 +175,7 @@ pub(crate) fn codegen_fn<'tcx>(
             clif_comments,
             func_debug_cx,
             inline_asm,
+            #[cfg(feature = "jit")]
             debug_state,
         },
         vtables,
