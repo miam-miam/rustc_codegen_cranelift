@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_int};
 use std::sync::{Arc, Mutex};
 
 use cranelift_codegen::isa::TargetIsa;
-use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
 use rustc_attr_ir::Linkage;
 use rustc_codegen_ssa::CrateInfo;
 use rustc_codegen_ssa::base::{allocator_kind_for_codegen, allocator_shim_contents};
@@ -24,6 +24,9 @@ use crate::constant::THREAD_LOCAL_ACCESSOR;
 use crate::debug_hooks::DebugHooks;
 use crate::prelude::*;
 use crate::unwind_module::UnwindModule;
+
+/// The address space reserved for each build's code and data. Only the pages it fills take memory.
+const MODULE_RESERVATION: usize = 4 << 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemAction {
@@ -271,6 +274,12 @@ impl JitSession {
     fn new_module(&self) -> UnwindModule<JITModule> {
         let mut builder =
             JITBuilder::with_isa(self.isa.clone(), cranelift_module::default_libcall_names());
+        // libgcc files a build's unwind table under the range its functions span, and loses functions
+        // when two builds' ranges overlap. Each build gets one block, so they can't.
+        builder.memory_provider(Box::new(
+            ArenaMemoryProvider::new_with_size(MODULE_RESERVATION)
+                .expect("the address space has room for a build"),
+        ));
         crate::compiler_builtins::register_functions_for_jit(&mut builder);
         builder.symbol(THREAD_LOCAL_ACCESSOR, jit_tls::get as *const u8);
         let dylibs = self.dylibs.clone();
