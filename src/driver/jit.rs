@@ -177,7 +177,7 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
     cached_context: &mut Context,
     module: &mut dyn Module,
     thread_local_key: Option<ThreadLocalKey<'_>>,
-    debug_hooks: Option<&mut (dyn DebugHooks + 'static)>,
+    mut debug_hooks: Option<&mut (dyn DebugHooks + 'static)>,
     instance: Instance<'tcx>,
 ) -> Vtables<'tcx> {
     if tcx.codegen_instance_attrs(instance.def).flags.contains(CodegenFnAttrFlags::NAKED) {
@@ -202,9 +202,10 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
             cached_func,
             module,
             thread_local_key,
-            debug_hooks,
+            debug_hooks.as_deref_mut(),
             instance,
         );
+        let debug_state = codegened_func.debug_state;
 
         let mut global_asm = String::new();
         crate::base::compile_fn(
@@ -220,6 +221,10 @@ pub(super) fn codegen_and_compile_fn<'tcx>(
         );
         if !global_asm.is_empty() {
             tcx.dcx().fatal("Inline asm is not supported in JIT mode");
+        }
+        if let (Some(hooks), Some(state)) = (debug_hooks, debug_state) {
+            let code = cached_context.compiled_code().expect("`compile_fn` compiled it");
+            hooks.compiled(tcx, instance, crate::debug_hooks::compiled_frame(code, state));
         }
         vtables
     })

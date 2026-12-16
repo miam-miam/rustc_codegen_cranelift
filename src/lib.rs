@@ -49,7 +49,7 @@ use rustc_span::{Symbol, sym};
 use rustc_target::spec::{Arch, CfgAbi, Env, Os};
 
 pub use crate::config::*;
-pub use crate::debug_hooks::{DebugHooks, SiteCode, StateLayout};
+pub use crate::debug_hooks::{CompiledFrame, DebugHooks, SiteCode, StateLayout};
 #[cfg(feature = "jit")]
 pub use crate::driver::jit_session::{Batch, BuildError, BuildPolicy, ItemAction, JitSession};
 #[cfg(feature = "jit")]

@@ -31,6 +31,8 @@ pub(crate) struct CodegenedFunction {
     clif_comments: CommentWriter,
     func_debug_cx: Option<FunctionDebugContext>,
     inline_asm: String,
+    /// The state slot, if the function is instrumented.
+    pub(crate) debug_state: Option<StackSlot>,
 }
 
 pub(crate) fn codegen_fn<'tcx>(
@@ -104,7 +106,7 @@ pub(crate) fn codegen_fn<'tcx>(
             align_shift: layout.align.ilog2().try_into().unwrap(),
             key: None,
         });
-        Some(Instrumented { hooks, state, offsets: layout.offsets })
+        Some(Instrumented { hooks, state, offsets: layout.offsets, block: START_BLOCK })
     });
 
     let mut fx = FunctionCx {
@@ -145,6 +147,7 @@ pub(crate) fn codegen_fn<'tcx>(
     let clif_comments = fx.clif_comments;
     let func_debug_cx = fx.func_debug_cx;
     let inline_asm = fx.inline_asm;
+    let debug_state = fx.debug.as_ref().map(|debug| debug.state);
 
     let vtables = fx.constants_cx.finalize(fx.tcx, &mut *fx.module);
 
@@ -163,7 +166,15 @@ pub(crate) fn codegen_fn<'tcx>(
     verify_func(tcx, &clif_comments, &func);
 
     (
-        CodegenedFunction { symbol_name, func_id, func, clif_comments, func_debug_cx, inline_asm },
+        CodegenedFunction {
+            symbol_name,
+            func_id,
+            func,
+            clif_comments,
+            func_debug_cx,
+            inline_asm,
+            debug_state,
+        },
         vtables,
     )
 }
@@ -341,6 +352,9 @@ fn codegen_fn_body(fx: &mut FunctionCx<'_, '_, '_>, start_block: Block) {
         }
 
         fx.bcx.ins().nop();
+        if let Some(debug) = &mut fx.debug {
+            debug.block = bb;
+        }
         let mut block = block;
         for (statement_index, stmt) in bb_data.statements.iter().enumerate() {
             fx.set_debug_loc(stmt.source_info);
