@@ -873,6 +873,7 @@ pub(crate) fn codegen_call_with_unwind_action(
                     fx.bcx.ins().call_indirect(sig, func_ptr, call_args)
                 }
             };
+            crate::debug_hooks::tag_call(fx, call_inst);
 
             if let Some(target_block) = target_block {
                 fx.bcx.ins().jump(target_block, &[]);
@@ -916,14 +917,15 @@ pub(crate) fn codegen_call_with_unwind_action(
                 )],
             ));
 
-            match func_ref {
+            let call_inst = match func_ref {
                 CallTarget::Direct(func_ref) => {
-                    fx.bcx.ins().try_call(func_ref, call_args, exception_table);
+                    fx.bcx.ins().try_call(func_ref, call_args, exception_table)
                 }
                 CallTarget::Indirect(_sig, func_ptr) => {
-                    fx.bcx.ins().try_call_indirect(func_ptr, call_args, exception_table);
+                    fx.bcx.ins().try_call_indirect(func_ptr, call_args, exception_table)
                 }
-            }
+            };
+            crate::debug_hooks::tag_call(fx, call_inst);
 
             fx.bcx.seal_block(pre_cleanup_block);
             fx.bcx.switch_to_block(pre_cleanup_block);

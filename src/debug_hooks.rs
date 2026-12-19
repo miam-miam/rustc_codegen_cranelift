@@ -1,7 +1,7 @@
 //! Debug instrumentation driven by a JIT's debugger: sites that call into its runtime when their
 //! flag byte is set, and user variables kept in one stack slot laid out by the debugger.
 
-use cranelift_codegen::ir::{AbiParam, Signature};
+use cranelift_codegen::ir::{AbiParam, DebugTag, Inst, Signature};
 
 use crate::prelude::*;
 
@@ -23,8 +23,19 @@ pub struct StateLayout {
     pub offsets: FxHashMap<Local, u32>,
 }
 
-/// `extra_fns` is called once per build. For each function compiled, `instrument` is called
-/// and then `site` per location. `vtable` follows once the build is finalised.
+/// An instrumented function as compiled: where its frame keeps the state slot, and where each
+/// call a terminator makes returns to.
+pub struct CompiledFrame {
+    /// How far above the stack pointer, once the prologue has run, the state slot starts.
+    pub state_above_sp: u32,
+    /// Return addresses as offsets from the function's start, with the block whose terminator makes
+    /// the call.
+    pub calls: Vec<(u32, BasicBlock)>,
+}
+
+/// `extra_fns` is called once per build. For each function compiled, `instrument` is called,
+/// then `site` per location, then `compiled` if it was instrumented. `vtable` follows once the
+/// build is finalised.
 pub trait DebugHooks {
     /// Functions to compile into this build that the program itself may never call, for the
     /// debugger to call by symbol. `fns` is every function the build already contains.
@@ -51,6 +62,8 @@ pub trait DebugHooks {
         loc: Location,
     ) -> Option<SiteCode>;
 
+    fn compiled<'tcx>(&mut self, _: TyCtxt<'tcx>, _: Instance<'tcx>, _: CompiledFrame) {}
+
     /// Called once the build is finalised, for each vtable it defines: values whose vtable is at
     /// `addr` have type `ty`.
     fn vtable<'tcx>(&mut self, _: TyCtxt<'tcx>, _: Ty<'tcx>, _: usize) {}
@@ -60,6 +73,36 @@ pub(crate) struct Instrumented<'a> {
     pub(crate) hooks: &'a mut (dyn DebugHooks + 'static),
     pub(crate) state: StackSlot,
     pub(crate) offsets: FxHashMap<Local, u32>,
+    /// The block being compiled, which `tag_call` tags its calls with.
+    pub(crate) block: BasicBlock,
+}
+
+pub(crate) fn tag_call(fx: &mut FunctionCx<'_, '_, '_>, call: Inst) {
+    let Some(debug) = &fx.debug else { return };
+    fx.bcx.func.debug_tags.set(call, [DebugTag::User(debug.block.as_u32())]);
+}
+
+/// Reads back what `tag_call` tagged. Cranelift copies a call's tags to the instructions that load
+/// its callee's address too; only the call's own are `PostCall`, at its return address.
+#[cfg(feature = "jit")]
+pub(crate) fn compiled_frame(
+    code: &cranelift_codegen::CompiledCode,
+    state: StackSlot,
+) -> CompiledFrame {
+    use cranelift_codegen::MachDebugTagPos;
+
+    let calls = code
+        .buffer
+        .debug_tags()
+        .filter_map(|tags| match (tags.pos, tags.tags) {
+            (MachDebugTagPos::PostCall, &[DebugTag::User(block)]) => {
+                Some((tags.offset, BasicBlock::from_u32(block)))
+            }
+            _ => None,
+        })
+        .collect();
+    let layout = code.buffer.frame_layout().expect("Cranelift records every frame's layout");
+    CompiledFrame { state_above_sp: layout.stackslots[state].offset, calls }
 }
 
 /// Where an instrumented function's debugger placed `local` in its state slot.
